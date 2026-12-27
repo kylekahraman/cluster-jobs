@@ -1,4 +1,4 @@
-# slurm-status
+# cluster-jobs
 
 Watch many Slurm jobs without typing Slurm commands. A single Go binary for the
 login node, with no runtime dependencies beyond the Slurm clients.
@@ -282,8 +282,8 @@ FS_PATHS=/mnt/hpc:/mnt/gitannex:/scratch
 ## Install
 
 ```bash
-git clone https://github.com/kylekahraman/slurm-status
-cd slurm-status
+git clone https://github.com/kylekahraman/cluster-jobs
+cd cluster-jobs
 ./install.sh            # builds slurm and symlinks it into ~/bin
 ```
 
@@ -298,6 +298,10 @@ CGO_ENABLED=0 GOOS=linux GOARCH=ppc64le go build -trimpath -ldflags="-s -w" -o s
 
 No cluster internet access is needed. Replace the file behind the `slurm`
 symlink with the binary.
+
+The repository was called `slurm-status` before. The checkout on the cluster, the
+configuration and the saved jobs keep that name in their paths, so existing
+installations go on working.
 
 ## Log lookup order
 

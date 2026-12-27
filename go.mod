@@ -1,4 +1,4 @@
-module github.com/kylekahraman/slurm-status
+module github.com/kylekahraman/cluster-jobs
 
 go 1.26.0
 
