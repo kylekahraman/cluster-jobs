@@ -1,0 +1,9 @@
+{
+  "name": "cluster-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Slurm cluster tools for coding agents: limits, pre-flight check, submit, status, logs, bounded wait.",
+  "bin": { "cluster-mcp": "./server.mjs" },
+  "engines": { "node": ">=20" }
+}

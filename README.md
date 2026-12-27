@@ -279,6 +279,13 @@ Set `FS_PATHS` in the config to choose other paths (colon-separated):
 FS_PATHS=/mnt/hpc:/mnt/gitannex:/scratch
 ```
 
+### MCP server for coding agents
+
+[`mcp/`](mcp/README.md) runs on your own machine and gives coding agents tools to check,
+submit, watch and rerun jobs with this program, over an SSH connection that you
+opened. A hook blocks other ways to the cluster. It needs Node 20 or newer and has
+no other dependencies.
+
 ## Install
 
 ```bash

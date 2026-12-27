@@ -1,0 +1,5 @@
+#!/bin/sh
+# Fake of macOS's own rsync, which rejects --protect-args.
+[ "$1" = "--version" ] && { echo "openrsync: protocol version 29"; exit 0; }
+echo "rsync: unrecognized option \`--protect-args'" >&2
+exit 1

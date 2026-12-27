@@ -1,0 +1,162 @@
+#!/bin/sh
+# Fake `ssh` for tests: maps the remote command to canned Slurm output.
+# The real server passes: ssh -o ... -o ... HOST '<script>'  — the script is the last arg.
+script=""
+for arg in "$@"; do script="$arg"; done
+
+# Record every invocation so tests can prove nothing was dialed.
+[ -n "${FAKE_SSH_LOG:-}" ] && printf '%s\n' "$*" >>"$FAKE_SSH_LOG"
+
+if [ "${FAKE_NO_CONN:-0}" = "1" ]; then
+	case "$*" in *"-O check"*) exit 1 ;; esac
+fi
+
+partitions() {
+	cat <<'EOF'
+PartitionName=8GBSppc AllowGroups=ALL AllowAccounts=ALL AllowQos=ALL AllocNodes=ALL Default=NO QoS=N/A DefaultTime=NONE DisableRootJobs=NO ExclusiveUser=NO GraceTime=0 Hidden=NO MaxNodes=UNLIMITED MaxTime=3-00:00:00 MinNodes=0 LLN=NO MaxCPUsPerNode=UNLIMITED Nodes=node[001-020] PriorityJobFactor=1 PriorityTier=1 RootOnly=NO ReqResv=NO OverSubscribe=NO OverTimeLimit=NONE PreemptMode=OFF State=UP TotalCPUs=1280 TotalNodes=20 SelectTypeParameters=NONE JobDefaults=(null) DefMemPerNode=UNLIMITED MaxMemPerNode=UNLIMITED TRES=cpu=1280,mem=81920M,node=20
+PartitionName=16GBSppc AllowGroups=ALL AllowAccounts=ALL AllowQos=ALL AllocNodes=ALL Default=YES QoS=normal DefaultTime=NONE DisableRootJobs=NO ExclusiveUser=NO GraceTime=0 Hidden=NO MaxNodes=UNLIMITED MaxTime=2-00:00:00 MinNodes=0 LLN=NO MaxCPUsPerNode=UNLIMITED Nodes=node[101-140] PriorityJobFactor=1 PriorityTier=1 RootOnly=NO ReqResv=NO OverSubscribe=NO OverTimeLimit=NONE PreemptMode=OFF State=UP TotalCPUs=2560 TotalNodes=40 SelectTypeParameters=NONE JobDefaults=(null) DefMemPerNode=UNLIMITED MaxMemPerNode=UNLIMITED TRES=cpu=2560,mem=163840M,node=40
+PartitionName=32GBMppc AllowGroups=ALL AllowAccounts=ALL AllowQos=ALL AllocNodes=ALL Default=NO QoS=long DefaultTime=NONE DisableRootJobs=NO ExclusiveUser=NO GraceTime=0 Hidden=NO MaxNodes=4 MaxTime=7-00:00:00 MinNodes=0 LLN=NO MaxCPUsPerNode=UNLIMITED Nodes=node[201-210] PriorityJobFactor=1 PriorityTier=1 RootOnly=NO ReqResv=NO OverSubscribe=NO OverTimeLimit=NONE PreemptMode=OFF State=UP TotalCPUs=640 TotalNodes=10 SelectTypeParameters=NONE JobDefaults=(null) DefMemPerNode=UNLIMITED MaxMemPerNode=2097152 TRES=cpu=640,mem=3200000M,node=10
+PartitionName=128GBSppc AllowGroups=ALL AllowAccounts=ALL AllowQos=ALL AllocNodes=ALL Default=NO QoS=long DefaultTime=NONE DisableRootJobs=NO ExclusiveUser=NO GraceTime=0 Hidden=NO MaxNodes=2 MaxTime=7-00:00:00 MinNodes=0 LLN=NO MaxCPUsPerNode=UNLIMITED Nodes=node[301-304] PriorityJobFactor=1 PriorityTier=1 RootOnly=NO ReqResv=NO OverSubscribe=NO OverTimeLimit=NONE PreemptMode=OFF State=UP TotalCPUs=512 TotalNodes=4 SelectTypeParameters=NONE JobDefaults=(null) DefMemPerNode=UNLIMITED MaxMemPerNode=UNLIMITED TRES=cpu=512,mem=524288M,node=4
+EOF
+}
+
+case "$*" in
+*"-O check"*) exit 0 ;;
+esac
+
+case "$script" in
+*"receive-pack "*) eval "$script"; exit $? ;;
+*CLUSTER_SYNC_LOOK*)
+	squeue() { [ -z "${FAKE_JOB_DIR:-}" ] || echo "77_[1-3]|PENDING|decode|$FAKE_JOB_DIR"; }
+	eval "$script"
+	exit $?
+	;;
+*"nice -n 10 bash -c"*)
+	command -v timeout >/dev/null || timeout() { shift 3; "$@"; }
+	eval "$script"
+	exit $?
+	;;
+*"exit 97;"*)
+	[ -n "${FAKE_SLURM_TOOL:-}" ] || exit 97
+	. "$FAKE_SLURM_TOOL"
+	;;
+*CLUSTER_PREFLIGHT_BEGIN*)
+	sh -n -c "$script" || exit $?
+	if [ -n "${FAKE_PREFLIGHT_ERR:-}" ]; then
+		echo "PREFLIGHT_ERR:${FAKE_PREFLIGHT_ERR}"
+		exit 0
+	fi
+	# Path checks run for real against the local test folders.
+	paths=$(printf '%s\n' "$script" | sed -n '/^# PATHCHECK_BEGIN$/,/^# PATHCHECK_END$/p')
+	(cd "${FAKE_WORKDIR:-.}" && sh -c "$paths")
+	pycheck=$(printf '%s\n' "$script" | sed -n '/^# PYCHECK_BEGIN$/,/^# PYCHECK_END$/p')
+	spath=$(printf '%s\n' "$script" | grep -m1 '^script=')
+	(cd "${FAKE_WORKDIR:-.}" && sh -c "$spath
+$pycheck")
+	echo "CLUSTER_PREFLIGHT_BEGIN"
+	if [ -n "${FAKE_SCRIPT_BODY:-}" ]; then
+		cat "$FAKE_SCRIPT_BODY"
+	elif [ "${FAKE_SBATCH_BAD:-0}" = "1" ]; then
+		cat <<'EOF'
+#!/usr/bin/env bash
+#SBATCH --partition=16GBSppc
+#SBATCH --cpus-per-task=2
+#SBATCH --mem=8G
+#SBATCH --time=02:00:00
+#SBATCH --error=logs/err.txt
+python run.py
+EOF
+	elif [ "${FAKE_SCRATCH_WARN:-0}" = "1" ]; then
+		cat <<'EOF'
+#!/usr/bin/env bash
+python run.py
+EOF
+	else
+		cat <<'EOF'
+#!/usr/bin/env bash
+#SBATCH --partition=16GBSppc
+#SBATCH --cpus-per-task=1
+#SBATCH --mem=12G
+#SBATCH --time=06:00:00
+#SBATCH --array=0-1
+export TMPDIR="${TMPDIR:-/tmp}"
+python run.py --index "${SLURM_ARRAY_TASK_ID}"
+EOF
+	fi
+	;;
+*deadline=*)
+	if [ "${FAKE_WAIT:-final}" = "still" ]; then
+		echo "STILL:PENDING|QOSMaxJobsPerUser|00:02:10"
+	else
+		echo "FINAL"
+		echo "1002|decoding|COMPLETED|0:0|01:12:33|12000M|14000M|16GBSppc|01:05:00|1"
+	fi
+	echo '###LOG'
+	echo "task 12 done"
+	echo "peak RSS 11.7 GiB"
+	;;
+*"###SACCT"*)
+	cat <<'EOF'
+1001|PENDING|1|14000M|06:00:00|QOSMaxJobsPerUser|16GBSppc
+1002|RUNNING|1|14000M|06:00:00|None|16GBSppc
+###SACCT
+1002|decoding|COMPLETED|0:0|01:12:33|12000M|14000M|16GBSppc|00:20:00|4
+999|preprocess|OUT_OF_MEMORY|0:125|00:41:02|13800M|14000M|16GBSppc|00:38:00|1
+EOF
+	;;
+*"scontrol -o show partition"*)
+	echo '###PARTITIONS'; partitions
+	echo '###SINFO'
+	cat <<'EOF'
+8GBSppc|64|4096|20|idle
+16GBSppc|64|16384|38|idle,mix
+32GBMppc|64|327680|10|mix
+128GBSppc|128|131072|4|idle
+EOF
+	echo '###QOS'
+	cat <<'EOF'
+normal|1-00:00:00|cpu=64,mem=256G|cpu=256,mem=1000G|8|12|cpu=500,mem=4000G|cpu=200000
+long|3-00:00:00|cpu=64,mem=512G|cpu=128,mem=2000G|4|6|cpu=300,mem=6000G|cpu=300000
+EOF
+	echo '###ASSOC'
+	echo "g0066|16GBSppc|normal||||"
+	echo '###QUEUE'
+	cat <<'EOF'
+1001|PENDING|1|14000M|06:00:00|QOSMaxJobsPerUser|16GBSppc
+1002|RUNNING|1|14000M|06:00:00|None|16GBSppc
+1003|PENDING|4|60000M|12:00:00|Resources|32GBMppc
+EOF
+	echo '###END'
+	;;
+*"###"*)
+	cat <<'EOF'
+1001|PENDING|1|14000M|06:00:00|QOSMaxJobsPerUser|16GBSppc
+1002|RUNNING|1|14000M|06:00:00|None|16GBSppc
+1003|PENDING|4|60000M|12:00:00|Resources|32GBMppc
+###
+      2 PENDING
+      1 RUNNING
+EOF
+	;;
+*"squeue -h -u"*)
+	cat <<'EOF'
+1001|PENDING|1|14000M|06:00:00|QOSMaxJobsPerUser|16GBSppc
+1002|RUNNING|1|14000M|06:00:00|None|16GBSppc
+EOF
+	;;
+*sbatch*)
+	echo "12345;hub1"
+	;;
+*scancel*) exit 0 ;;
+*"sacct -n -P -X"*)
+	cat <<'EOF'
+1002|decoding|COMPLETED|0:0|01:12:33|12000M|14000M|16GBSppc
+999|preprocess|OUT_OF_MEMORY|0:125|00:41:02|13800M|14000M|16GBSppc
+EOF
+	;;
+*tail*)
+	echo "task 12 done"
+	echo "peak RSS 11.7 GiB"
+	;;
+*) echo "unknown fake ssh command" >&2; exit 1 ;;
+esac

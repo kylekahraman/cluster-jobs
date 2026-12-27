@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# cluster-up — create one durable ControlMaster for the cluster, once per session.
+#
+# Why this exists: the ssh config sets ControlPersist 10m, so the multiplexing
+# socket dies ten minutes after you stop typing and every agent call afterwards
+# fails. This creates the same socket with a long persist instead. It is the one
+# step that needs a human (VPN and MFA); everything after it is silent.
+#
+#   cluster-up              # up, default host from config (cobic2)
+#   cluster-up cobic1       # up on the other hub
+#   cluster-up --status     # what is live right now, no network
+#   cluster-up --dry-run    # print the ssh command, run nothing
+#   cluster-up --down       # close the session (drops shells riding it too)
+#
+set -euo pipefail
+
+CONFIG="${CLUSTER_MCP_CONFIG:-$HOME/.config/cluster-mcp.json}"
+SOCKET_DIR="${CLUSTER_SOCKET_DIR:-$HOME/.ssh/sockets}"
+DEFAULT_PERSIST="12h"
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+
+config_hosts() {
+	python3 - "$CONFIG" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    c = json.load(open(sys.argv[1]))
+except Exception:
+    raise SystemExit(0)
+for key in ("host",):
+    v = c.get(key)
+    if isinstance(v, str) and v.strip():
+        print(v.strip())
+for v in c.get("hosts") or []:
+    if isinstance(v, str) and v.strip():
+        print(v.strip())
+PY
+}
+
+# ssh -G resolves the alias from ~/.ssh/config without connecting.
+resolve() { ssh -G "$1" 2>/dev/null || true; }
+
+socket_of() {
+	local host=$1 real user path
+	real=$(resolve "$host" | awk '/^hostname /{print $2; exit}')
+	user=$(resolve "$host" | awk '/^user /{print $2; exit}')
+	[ -n "$real" ] || die "unknown ssh host: $host"
+	printf '%s/%s@%s:22' "$SOCKET_DIR" "${user:-$LOGNAME}" "$real"
+}
+
+alive() { ssh -O check "$1" >/dev/null 2>&1; }
+
+if [ "${1:-}" = "--down" ]; then
+	hosts=$(config_hosts)
+	[ $# -gt 1 ] && hosts=$2
+	for h in $hosts; do
+		if alive "$h"; then
+			echo "closing $h — any shell riding this master will drop"
+			ssh -O exit "$h" >/dev/null 2>&1 && echo "closed: $h"
+		fi
+	done
+	exit 0
+fi
+
+status=0
+dry=0
+persist="$DEFAULT_PERSIST"
+hosts=()
+for arg in "$@"; do
+	case "$arg" in
+	--status) status=1 ;;
+	--dry-run) dry=1 ;;
+	--persist) : ;;
+	--persist=*) persist=${arg#*=} ;;
+	-*) die "unknown flag: $arg" ;;
+	*) hosts+=("$arg") ;;
+	esac
+done
+[ ${#hosts[@]} -eq 0 ] && mapfile -t hosts < <(config_hosts)
+[ ${#hosts[@]} -eq 0 ] && hosts=(cobic2 cobic1)
+
+if [ "$status" = 1 ]; then
+	found=0
+	for h in "${hosts[@]}"; do
+		if alive "$h"; then
+			printf 'up    %-8s %s\n' "$h" "$(socket_of "$h")"
+			found=1
+		else
+			printf 'down  %-8s %s\n' "$h" "$(socket_of "$h")"
+		fi
+	done
+	[ "$found" = 1 ] && exit 0 || exit 3
+fi
+
+# Circuit breaker: if a socket already answers, never dial a second time.
+for h in "${hosts[@]}"; do
+	if alive "$h"; then
+		echo "already up: $h ($(socket_of "$h"))"
+		exit 0
+	fi
+done
+
+host=${hosts[0]}
+real=$(resolve "$host" | awk '/^hostname /{print $2; exit}')
+[ -n "$real" ] || die "unknown ssh host: $host (not in ~/.ssh/config)"
+
+# Local reachability probe: a refused TCP connect means the VPN is down, and
+# dialing ssh would only burn an auth attempt against fail2ban.
+if ! nc -z -G 3 -w 5 "$real" 22 >/dev/null 2>&1; then
+	die "cannot reach $real:22 — connect eduvpn to the university first, then rerun"
+fi
+
+cmd=(ssh -o ControlMaster=yes -o "ControlPersist=$persist" -o ControlPath="$SOCKET_DIR/%r@%h:%p" -N -f "$host")
+if [ "$dry" = 1 ]; then
+	printf 'would run: %s\n' "${cmd[*]}"
+	printf 'socket:    %s\n' "$(socket_of "$host")"
+	exit 0
+fi
+
+echo "opening control session to $host (host $real) — enter the MFA code when asked"
+"${cmd[@]}"
+
+# The socket is created by the ssh client before authentication finishes, so wait
+# for the master to actually answer instead of trusting the file's existence.
+for _ in $(seq 1 20); do
+	alive "$host" && { echo "up: $host, persist $persist ($(socket_of "$host"))"; exit 0; }
+	sleep 0.5
+done
+die "socket did not become live; check the ssh output above"

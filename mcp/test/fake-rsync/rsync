@@ -1,0 +1,24 @@
+#!/bin/sh
+# Fake rsync for tests: records its arguments and prints a small stats block.
+[ "$1" = "--version" ] && { echo "rsync  version 3.4.1  protocol version 32"; exit 0; }
+[ -n "${FAKE_RSYNC_LOG:-}" ] && printf '%s\n' "$*" >>"$FAKE_RSYNC_LOG"
+case "$*" in
+*"-n"*) echo "DRY RUN" ;;
+esac
+if [ "${FAKE_RSYNC_SLOW:-0}" = "1" ]; then
+	printf 'copied a/\ncopied a/x\ncopied a/y\n'
+	trap 'exit 20' TERM
+	sleep 30 >/dev/null 2>&1 & wait
+fi
+if [ "${FAKE_RSYNC_FAIL:-0}" = "1" ]; then
+	echo "rsync: [sender] link_stat failed: No such file or directory (2)" >&2
+	exit 23
+fi
+cat <<'EOF'
+Number of files: 2 (reg: 2)
+Number of regular files transferred: 1
+Total file size: 1.20M bytes
+Total transferred file size: 1.20M bytes
+Total bytes sent: 1.21M
+speedup is 1.00
+EOF
